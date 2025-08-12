@@ -1,0 +1,81 @@
+version: '3.8'
+
+services:
+  # WhatsApp Automation Service for VPS
+  whatsapp-service:
+    build: .
+    container_name: whatsapp-automation
+    restart: unless-stopped
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - API_KEY=${WHATSAPP_API_KEY}
+      - SESSION_PATH=/app/session
+    # Only expose internally - nginx will handle external access
+    expose:
+      - "3000"
+    volumes:
+      # Persist WhatsApp session data
+      - whatsapp_session:/app/session
+      # Optional: Mount logs directory
+      - ./logs:/app/logs
+    networks:
+      - whatsapp-network
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3000/health', (res) => { process.exit(res.statusCode === 200 ? 0 : 1) }).on('error', () => process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    # Security: run as non-root user
+    user: "1001:1001"
+
+  # Nginx reverse proxy for SSL and security
+  nginx:
+    image: nginx:alpine
+    container_name: whatsapp-nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./ssl:/etc/nginx/ssl:ro
+      - ./logs/nginx:/var/log/nginx
+    networks:
+      - whatsapp-network
+    depends_on:
+      - whatsapp-service
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Optional: Add monitoring with Watchtower for auto-updates
+  watchtower:
+    image: containrrr/watchtower
+    container_name: whatsapp-watchtower
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - WATCHTOWER_CLEANUP=true
+      - WATCHTOWER_POLL_INTERVAL=3600  # Check every hour
+      - WATCHTOWER_INCLUDE_STOPPED=true
+    command: whatsapp-automation
+    networks:
+      - whatsapp-network
+
+# Networks
+networks:
+  whatsapp-network:
+    driver: bridge
+    name: whatsapp-network
+
+# Volumes
+volumes:
+  whatsapp_session:
+    driver: local
+    name: whatsapp_session
